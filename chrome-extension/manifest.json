@@ -1,0 +1,27 @@
+{
+  "manifest_version": 3,
+  "name": "AI-Boss 海投助手（小臣版 Chrome 版）",
+  "version": "2.0.0",
+  "description": "BOSS 直聘自动投递、AI 智能回复、简历解析辅助工具。由油猴脚本改造而来，无需油猴即可在 Chrome 中使用。",
+  "background": {
+    "service_worker": "background.js"
+  },
+  "content_scripts": [
+    {
+      "matches": ["https://www.zhipin.com/web/*"],
+      "js": ["bridge.js", "Boss_helper.js"],
+      "run_at": "document_idle",
+      "all_frames": false
+    }
+  ],
+  "host_permissions": [
+    "https://www.zhipin.com/*",
+    "https://jasun.xyz/*",
+    "https://api.siliconflow.cn/*",
+    "https://ark.cn-beijing.volces.com/*",
+    "https://api.openai.com/*",
+    "https://api.deepseek.com/*",
+    "https://spark-api-open.xf-yun.com/*",
+    "<all_urls>"
+  ]
+}
