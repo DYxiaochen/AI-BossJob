@@ -19,8 +19,50 @@
 // @connect      api.openai.com
 // @connect      api.deepseek.com
 // @noframes
-// @require      https://cdnjs.cloudflare.com/ajax/libs/crypto-js/4.1.1/crypto-js.min.js
 // ==/UserScript==
+
+/* ------------------------------------------------------------------ *
+ * Chrome 兼容层：当没有油猴/脚本猫提供 GM_xmlhttpRequest 时（例如直接
+ * 作为普通脚本或扩展内容脚本注入），用原生 fetch 顶上。
+ * 跨域 AI 接口请配合 chrome-extension/ 里的 background 桥接使用。
+ * ------------------------------------------------------------------ */
+if (typeof GM_xmlhttpRequest === "undefined") {
+  window.GM_xmlhttpRequest = function (details) {
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), details.timeout || 10000);
+    const options = {
+      method: details.method || "GET",
+      headers: details.headers || {},
+      signal: controller.signal,
+    };
+    if (details.data && !/^(GET|HEAD)$/i.test(options.method)) {
+      options.body = details.data;
+    }
+    fetch(details.url, options)
+      .then(async (response) => {
+        clearTimeout(timer);
+        const responseText = await response.text();
+        if (typeof details.onload === "function") {
+          details.onload({
+            status: response.status,
+            statusText: response.statusText,
+            responseText,
+            response: responseText,
+            finalUrl: response.url,
+            readyState: 4,
+          });
+        }
+      })
+      .catch((error) => {
+        clearTimeout(timer);
+        if (error && error.name === "AbortError") {
+          if (typeof details.ontimeout === "function") details.ontimeout();
+        } else if (typeof details.onerror === "function") {
+          details.onerror({ message: (error && error.message) || String(error) });
+        }
+      });
+  };
+}
 
 (function () {
   "use strict";
@@ -140,7 +182,7 @@
       localStorage.setItem(key, JSON.stringify(textToStore));
       return true;
     } catch (e) {
-      if (e.name === 'QuotaExceededError' || e.message.includes('quota')) {
+      if (e.name === 'QuotaExceededError' || (e.message || '').includes('quota')) {
         console.error(`存储空间不足，无法保存${key}`);
         // 尝试保存截断版本
         try {
@@ -159,6 +201,8 @@
 
   const state = {
     isRunning: false,
+    // 循环代际令牌：城市切换时让旧 while 循环退出，避免两个循环并发投递
+    processingToken: 0,
     currentIndex: 0,
     currentCityIndex: 0,
 
@@ -280,7 +324,14 @@
 
     static get(selector) {
       const cached = this.cache.get(selector);
-      if (cached && Date.now() - cached.time < this.maxAge) {
+      // 必须校验节点仍在文档中：切换 HR / SPA 重渲染后旧节点会脱离文档，
+      // 原实现会返回旧节点，导致读错人消息或点错按钮。
+      if (
+        cached &&
+        cached.element &&
+        cached.element.isConnected &&
+        Date.now() - cached.time < this.maxAge
+      ) {
         return cached.element;
       }
 
@@ -557,6 +608,9 @@
           clickDelay: state.settings.actionDelays.click,
           includeKeywords: state.includeKeywords,
           locationKeywords: state.locationKeywords,
+          // 去重记录也落盘，否则刷新页面后跨会话去重失效
+          processedHRs: Array.from(state.hrInteractions.processedHRs || []),
+          lastMessageTime: state.hrInteractions.lastMessageTime || {},
         };
 
         Object.entries(stateMap).forEach(([key, value]) => {
@@ -573,9 +627,15 @@
           "includeKeywords",
           []
         );
+        const storedLocationKeywords = StorageManager.getParsedItem(
+          "locationKeywords",
+          []
+        );
+        // 空数组时回退到旧版本键名，完成数据迁移
         state.locationKeywords =
-          StorageManager.getParsedItem("locationKeywords") ||
-          StorageManager.getParsedItem("excludeKeywords", []);
+          Array.isArray(storedLocationKeywords) && storedLocationKeywords.length
+            ? storedLocationKeywords
+            : StorageManager.getParsedItem("excludeKeywords", []);
 
         const imageResumes = StorageManager.getParsedItem("imageResumes", []);
         if (Array.isArray(imageResumes))
@@ -2023,9 +2083,8 @@
   };
 
   const settings = {
-    useAutoSendResume: JSON.parse(
-      localStorage.getItem("useAutoSendResume") || "false"
-    ),
+    // 统一用带 try/catch 的读取，避免单个损坏值让整个脚本崩溃
+    useAutoSendResume: getStoredJSON("useAutoSendResume", false),
     actionDelays: {
       click: parseInt(localStorage.getItem("clickDelay") || "130"),
     },
@@ -2035,22 +2094,18 @@
         "你是求职的应届生正在面对HR，回复需满足：20字内，编造专业对口/实习经验/证书任一岗位优势；被问个人信息或岗位条件，直接配合提供合理数据；全程积极真诚无拒绝言辞。",
     },
 
-    autoReply: JSON.parse(localStorage.getItem("autoReply") || "false"),
+    autoReply: getStoredJSON("autoReply", false),
 
-    useAutoSendImageResume: JSON.parse(
-      localStorage.getItem("useAutoSendImageResume") || "false"
-    ),
+    useAutoSendImageResume: getStoredJSON("useAutoSendImageResume", false),
     imageResumeData: localStorage.getItem("imageResumeData") || null,
 
     communicationMode: localStorage.getItem("communicationMode") || "new-only",
+    communicationIncludeKeywords:
+      localStorage.getItem("communicationIncludeKeywords") || "",
 
-    recruiterActivityStatus: JSON.parse(
-      localStorage.getItem("recruiterActivityStatus") || '["不限"]'
-    ),
+    recruiterActivityStatus: getStoredJSON("recruiterActivityStatus", ["不限"]),
 
-    excludeHeadhunters: JSON.parse(
-      localStorage.getItem("excludeHeadhunters") || "false"
-    ),
+    excludeHeadhunters: getStoredJSON("excludeHeadhunters", false),
   };
 
   function saveSettings() {
@@ -2062,6 +2117,12 @@
     localStorage.setItem("aiRole", settings.ai.role);
 
     localStorage.setItem("autoReply", settings.autoReply.toString());
+
+    localStorage.setItem("communicationMode", settings.communicationMode);
+    localStorage.setItem(
+      "communicationIncludeKeywords",
+      settings.communicationIncludeKeywords || ""
+    );
 
     localStorage.setItem(
       "useAutoSendImageResume",
@@ -2092,7 +2153,10 @@
     );
 
     if (state.settings) {
+      // 深合并 ai 子对象，避免 settings.ai 只有 role 时覆盖已保存的 apiKey/apiUrl/model
+      const prevAi = { ...(state.settings.ai || {}) };
       Object.assign(state.settings, settings);
+      state.settings.ai = { ...prevAi, ...(settings.ai || {}) };
     }
   }
 
@@ -3478,6 +3542,7 @@
     }
 
     updateStatusOptions();
+    loadGreetings();
   }
 
   function createDialogHeader(title, dialogId = "boss-settings-dialog") {
@@ -3654,7 +3719,7 @@
       <!-- Header -->
       <div style="padding: 16px 20px; background: #4285f4; color: white; font-size: 18px; font-weight: 600; display: flex; justify-content: space-between; align-items: center; flex-shrink: 0;">
         <div>AI配置</div>
-        <button onclick="document.getElementById('boss-activation-dialog').style.display='none'" 
+        <button id="ai-config-close-btn"
                 style="width: 28px; height: 28px; background: rgba(255,255,255,0.2); color: white; border-radius: 50%; border: none; cursor: pointer; font-size: 16px; font-weight: bold; transition: all 0.2s ease;">✕</button>
       </div>
       
@@ -3755,6 +3820,13 @@
       const modelInput = document.getElementById("ai-model");
       const roleInput = document.getElementById("ai-role-config");
       const statusDiv = document.getElementById("ai-config-status");
+      // CSP 友好：用事件监听替代 inline onclick
+      const configCloseBtn = dialog.querySelector("#ai-config-close-btn");
+      if (configCloseBtn) {
+        configCloseBtn.addEventListener("click", () => {
+          dialog.style.display = "none";
+        });
+      }
 
       if (apiKeyInput) apiKeyInput.value = localStorage.getItem("aiApiKey") || "";
       if (apiUrlInput) apiUrlInput.value = localStorage.getItem("aiApiUrl") || "";
@@ -4250,7 +4322,8 @@
     async startProcessing() {
       if (location.pathname.includes("/jobs")) await this.autoScrollJobList();
 
-      while (state.isRunning) {
+      const token = ++state.processingToken;
+      while (state.isRunning && state.processingToken === token) {
         if (location.pathname.includes("/jobs")) {
           await this.processJobList();
         } else if (location.pathname.includes("/chat")) {
@@ -4270,7 +4343,7 @@
     async processNewMessagesOnly() {
       // 仅新消息模式：只处理最顶部（最新）的聊天窗口
       // 这是原作者的实现方式，不轮询所有窗口，只关注最新的消息
-      const latestChatLi = await this.waitForElement(this.getLatestChatLi);
+      const latestChatLi = await this.waitForElement(() => this.getLatestChatLi());
       if (!latestChatLi) {
         this.log("未找到聊天窗口");
         return;
@@ -4395,12 +4468,12 @@
       await this.scrollToLoadAllChats();
 
       // 使用截图中的class选择器: friend-content
-      const chatListItems = document.querySelectorAll('.friend-content, .friend-content.selected');
+      let chatListItems = document.querySelectorAll('.friend-content, .friend-content.selected');
       if (chatListItems.length === 0) {
         this.log("未找到聊天列表，尝试其他选择器...");
-        // 备用选择器
-        const backupItems = document.querySelectorAll('ul[role="group"] li[role="listitem"], .user-list-item, .chat-list-item');
-        if (backupItems.length === 0) {
+        // 备用选择器（修复：原代码找到后未赋值，导致仍对空列表轮询）
+        chatListItems = document.querySelectorAll('ul[role="group"] li[role="listitem"], .user-list-item, .chat-list-item');
+        if (chatListItems.length === 0) {
           this.log("所有选择器都未找到聊天列表");
           return;
         }
@@ -4560,14 +4633,17 @@
         return true;
       }
 
-      // 检查最后一条消息的时间或内容
+      // 检查最后一条消息的时间或内容（统一用 cleanMessage 生成 key，避免与 handleSingleChat 不一致）
       if (lastMessage && lastMessage.length > 0) {
-        // 检查是否已回复过这条消息
-        const messageKey = `${hrKey}-${lastMessage.slice(0, 20)}`;
-        if (this.repliedMessages && this.repliedMessages.has(messageKey)) {
+        const cleaned = this.cleanMessage(lastMessage);
+        const messageKey = `${hrKey}-${cleaned}`;
+        if (
+          this.repliedMessages &&
+          this.repliedMessages.has(messageKey)
+        ) {
           return false;
         }
-        this.log(`${hrKey} 有新消息内容: ${lastMessage.slice(0, 20)}...`);
+        this.log(`${hrKey} 有新消息内容: ${cleaned.slice(0, 20)}...`);
         return true;
       }
 
@@ -4807,7 +4883,7 @@
     },
 
     async handleChatPage() {
-      const latestChatLi = await this.waitForElement(this.getLatestChatLi);
+      const latestChatLi = await this.waitForElement(() => this.getLatestChatLi());
       if (!latestChatLi) return;
 
       const nameEl = latestChatLi.querySelector(".name-text");
@@ -4981,23 +5057,25 @@
         const lastMessage = await this.getLastFriendMessageText();
         if (!lastMessage) return;
 
-        const cleanedMessage = this.cleanMessage(lastMessage);
-        const shouldSendResumeOnly = cleanedMessage.includes("简历");
+        let cleanedMessage = this.cleanMessage(lastMessage);
+        let shouldSendResumeOnly = cleanedMessage.includes("简历");
 
         if (cleanedMessage === this.lastProcessedMessage) return;
 
-        this.lastProcessedMessage = cleanedMessage;
-        this.log(`已同意交换，对方: ${lastMessage}`);
-
-        await this.delay(CONFIG.DELAYS.MEDIUM_SHORT);
-        const updatedMessage = await this.getLastFriendMessageText();
-        if (
-          updatedMessage &&
-          this.cleanMessage(updatedMessage) !== cleanedMessage
-        ) {
-          await this.handleNewMessage(hrKey);
-          return;
+        // 修复：原代码在此处递归调用 handleNewMessage，但 processingMessage 仍为 true
+        // 会被入口的锁直接拦下，导致后续消息永不处理。改为有限轮次轮询取最新消息。
+        for (let retry = 0; retry < 3; retry++) {
+          await this.delay(CONFIG.DELAYS.MEDIUM_SHORT);
+          const updatedMessage = await this.getLastFriendMessageText();
+          if (!updatedMessage) break;
+          const updatedCleaned = this.cleanMessage(updatedMessage);
+          if (updatedCleaned === cleanedMessage) break;
+          cleanedMessage = updatedCleaned;
+          shouldSendResumeOnly = cleanedMessage.includes("简历");
         }
+
+        this.lastProcessedMessage = cleanedMessage;
+        this.log(`已同意交换，对方: ${cleanedMessage}`);
 
         const autoSendResume = settings.useAutoSendResume;
         const autoReplyEnabled = settings.autoReply;
@@ -5034,9 +5112,25 @@
     },
 
     getLatestChatLi() {
-      return document.querySelector(
-        'ul[role="group"] li[role="listitem"][class]:has(.friend-content-warp)'
-      );
+      // BOSS 页面结构频繁改动：按兼容性从高到低逐个尝试，不再依赖可能的拼写错误
+      const selectors = [
+        'ul[role="group"] li[role="listitem"][class]:has(.friend-content-wrap)',
+        'ul[role="group"] li[role="listitem"][class]:has(.friend-content-warp)',
+        '[role="listitem"]:has(.friend-content)',
+        ".friend-content-wrap",
+        ".friend-content-warp",
+        ".chat-list-item",
+        ".user-list-item",
+      ];
+      for (const selector of selectors) {
+        try {
+          const el = document.querySelector(selector);
+          if (el) return el;
+        } catch (e) {
+          // 老版本浏览器不支持 :has() 时忽略该选择器
+        }
+      }
+      return null;
     },
 
     getPositionName() {
@@ -5173,6 +5267,8 @@
             Authorization: "Bearer " + authToken,
           },
           data: JSON.stringify(requestBody),
+          timeout: CONFIG.API.TIMEOUT,
+          ontimeout: () => reject(new Error("AI 请求超时")),
           onload: (response) => {
             try {
               const result = JSON.parse(response.responseText);
@@ -5802,16 +5898,18 @@
           state.jobList = [];
           this.log(`已切换到 ${nextCity}，继续投递...`);
           
-          // 延迟后重新开始
+          // 修复：原代码用 toggleProcess() 关→开，外层 while 循环可能仍在 await，
+          // 造成两个并发循环重复投递。改为令牌换代：旧循环自然退出后再启动新循环。
           await this.delay(3000);
-          toggleProcess(); // 停止当前循环
+          state.processingToken++;
           await this.delay(1000);
-          toggleProcess(); // 重新开始
+          if (state.isRunning) Core.startProcessing();
           return;
         }
       }
       
       // 所有城市都投递完成
+      state.processingToken++;
       toggleProcess();
       this.log("所有城市岗位沟通完成，恭喜您即将找到理想工作！");
       state.currentIndex = 0;
@@ -6002,7 +6100,8 @@
           return;
         }
 
-        const cardKey = localStorage.getItem("cardKey");
+        const cardKey =
+          localStorage.getItem("cardKey") || state.activation?.cardKey || "";
         if (!cardKey) {
           resolve({ success: false, message: "激活异常，请先激活" });
           return;
@@ -6942,6 +7041,8 @@
   async function init() {
     try {
       ActivationManager.checkActivationStatus();
+      // 修复：原代码从未调用，导致关键词/存储上限逻辑未生效
+      StatePersistence.loadState();
 
       const midnight = new Date();
       midnight.setDate(midnight.getDate() + 1);
@@ -6977,16 +7078,16 @@
     }
   }
 
-  window.addEventListener("load", init);
+  // 兼容 document-idle / 扩展 content_scripts：脚本注入时 load 事件可能已触发，
+  // 原写法会导致 init 永远不执行（Chrome 下最常见的“没反应”原因）。
+  if (document.readyState === "complete" || document.readyState === "interactive") {
+    init();
+  } else {
+    window.addEventListener("DOMContentLoaded", init, { once: true });
+  }
 
-  let lastUrl = location.href;
-  new MutationObserver(() => {
-    const currentUrl = location.href;
-    if (currentUrl !== lastUrl) {
-      lastUrl = currentUrl;
-      // 评论功能已移除
-    }
-  }).observe(document, { subtree: true, childList: true });
+  // 已删除原全局 MutationObserver：分支为空且会被脚本自身写日志频繁触发，纯属浪费。
+  // SPA 页面切换由各页面自身轮询处理，不依赖这里。
 
   function addGreetingItem() {
     if (!state.settings.greetingsList) {
@@ -7101,40 +7202,4 @@
     renderGreetingsList();
   }
 
-  function loadSettingsIntoUI() {
-    const aiRoleInput = document.getElementById("ai-role-input");
-    if (aiRoleInput) {
-      aiRoleInput.value = settings.ai.role;
-    }
-
-    const autoReplyInput = document.querySelector(
-      "#toggle-auto-reply-mode input"
-    );
-    if (autoReplyInput) {
-      autoReplyInput.checked = settings.autoReply;
-    }
-
-    const autoSendResumeInput = document.querySelector(
-      "#toggle-auto-send-resume input"
-    );
-    if (autoSendResumeInput) {
-      autoSendResumeInput.checked = settings.useAutoSendResume;
-    }
-
-    const excludeHeadhuntersInput = document.querySelector(
-      "#toggle-exclude-headhunters input"
-    );
-    if (excludeHeadhuntersInput) {
-      excludeHeadhuntersInput.checked = settings.excludeHeadhunters;
-    }
-
-    const autoSendImageResumeInput = document.querySelector(
-      "#toggle-auto-send-image-resume input"
-    );
-    if (autoSendImageResumeInput) {
-      autoSendImageResumeInput.checked = settings.useAutoSendImageResume;
-    }
-
-    loadGreetings();
-  }
 })();
