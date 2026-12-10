@@ -5031,14 +5031,15 @@ if (typeof GM_xmlhttpRequest === "undefined") {
           if (state.salaryMin || state.salaryMax) {
             const label = `低薪过滤：${title || "未知岗位"} [${salaryText || "无薪资"}]`;
             if (salaryRange) {
-              // 看职位「上限」：上限 >= 你的底线（有可能给你开到），
-              // 且上限 <= 你的上限（避免投到能力不匹配的高薪岗位）。
+              // 交集逻辑：职位区间与你的区间有重叠就保留。
+              // 10-15K 能开到 15、15-25K 可能只给 15，都算符合；
+              // 只有整体够不到下限（如 8-12K）或整体超过上限（如 20-30K）才过滤。
               salaryMatch =
                 (!state.salaryMin || salaryRange.max >= state.salaryMin) &&
-                (!state.salaryMax || salaryRange.max <= state.salaryMax);
+                (!state.salaryMax || salaryRange.min <= state.salaryMax);
               if (!salaryMatch) {
                 this.log(
-                  `${label} 上限 ${salaryRange.max}K 不在 ${state.salaryMin || 0}-${state.salaryMax || "不限"}K 范围内，已过滤`
+                  `${label} ${salaryRange.min}-${salaryRange.max}K 与 ${state.salaryMin || 0}-${state.salaryMax || "不限"}K 无交集，已过滤`
                 );
               }
             } else if (/面议|不限|negotiable/i.test(salaryText)) {
