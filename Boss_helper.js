@@ -5029,12 +5029,23 @@ if (typeof GM_xmlhttpRequest === "undefined") {
           }
           let salaryMatch = true;
           if (state.salaryMin || state.salaryMax) {
+            const label = `低薪过滤：${title || "未知岗位"} [${salaryText || "无薪资"}]`;
             if (salaryRange) {
               salaryMatch =
                 (!state.salaryMin || salaryRange.max >= state.salaryMin) &&
                 (!state.salaryMax || salaryRange.min <= state.salaryMax);
-            } else if (salaryText && !/面议|不限|negotiable/i.test(salaryText)) {
-              this.log(`薪资格式未识别（${salaryText}），保守保留`);
+              if (!salaryMatch) {
+                this.log(
+                  `${label} ${salaryRange.min}-${salaryRange.max}K 不在 ${state.salaryMin || 0}-${state.salaryMax || "不限"}K 范围内，已过滤`
+                );
+              }
+            } else if (/面议|不限|negotiable/i.test(salaryText)) {
+              // 面议：无法判断，保守保留（这类岗位少，且可能是高薪）
+              this.log(`${label} 薪资面议，保留`);
+            } else {
+              // 严格模式：设了薪资范围却解析不出薪资的岗位，一律过滤，避免筛选形同虚设
+              salaryMatch = false;
+              this.log(`${label} 薪资无法识别，已过滤`);
             }
           }
 
