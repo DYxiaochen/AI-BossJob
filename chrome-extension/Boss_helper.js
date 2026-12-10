@@ -4859,27 +4859,99 @@ if (typeof GM_xmlhttpRequest === "undefined") {
         }，${includeLog}，${locationLog}，招聘者"${activeTime}"`
       );
 
-      const chatBtn = document.querySelector("a.op-btn-chat");
-      if (chatBtn) {
-        const btnText = chatBtn.textContent.trim();
-        if (btnText === "立即沟通") {
-          chatBtn.click();
-          await this.handleGreetingModal();
-        }
+      // 修复：原代码用 document.querySelector 取全局第一个 op-btn-chat，
+      // 点到的是页面上上一个（已沟通）职位的按钮，弹窗才会显示"已沟通"。
+      // 优先在当前卡片内找；找不到再到详情区取可见的按钮。
+      const chatSelectors =
+        "a.op-btn-chat, .op-btn-chat, button[class*='chat'], a[class*='chat-btn']";
+      let chatBtn = currentCard.querySelector(chatSelectors);
+      if (!chatBtn) {
+        chatBtn = Array.from(document.querySelectorAll(chatSelectors)).find(
+          (b) => b.getClientRects().length > 0
+        );
       }
+      if (!chatBtn) {
+        this.log("未找到沟通按钮，跳过该职位");
+        return;
+      }
+
+      const btnText = (chatBtn.textContent || "").replace(/\s+/g, "").trim();
+      if (btnText === "已沟通" || btnText === "继续沟通") {
+        this.log(`跳过：该职位已沟通（${btnText}）`);
+        return;
+      }
+      if (!/^(立即沟通|马上沟通|开始沟通)$/.test(btnText)) {
+        this.log(`沟通按钮文案异常（${btnText}），跳过`);
+        return;
+      }
+
+      // 用完整鼠标事件链触发，原生 .click() 对 React/Vue 按钮常常无效
+      await this.simulateClick(chatBtn);
+      await this.handleGreetingModal();
     },
 
+    /**
+     * 沟通成功后 BOSS 会弹出"已向BOSS发送消息"提示，带"留在此页"按钮。
+     * 原实现固定等 ~5 秒后只找 .default-btn.cancel-btn 且文本精确匹配，
+     * 弹窗异步渲染 / 类名变化 / 文本带空白时都会漏点，页面跳到聊天页，
+     * 海投流程中断且消息栏看不到沟通记录。这里改为轮询 + 多候选 + 兜底。
+     */
     async handleGreetingModal() {
-      await this.delay(CONFIG.OPERATION_INTERVAL * 4);
+      const findStayOnPageButton = () => {
+        const candidates = Array.from(
+          document.querySelectorAll(
+            "button, a, [role='button'], div[class*='btn'], span[class*='btn']"
+          )
+        );
+        const norm = (b) =>
+          (b.textContent || "").replace(/\s+/g, "").trim();
+        // 真正的 <button>/<a> 优先，避免点到外层无事件的 div
+        const clickable = candidates.filter(
+          (b) => b.tagName === "BUTTON" || b.tagName === "A" || b.getAttribute("role") === "button"
+        );
+        const pool = clickable.length ? clickable : candidates;
+        return (
+          pool.find((b) => norm(b) === "留在此页") ||
+          pool.find((b) => norm(b).includes("留在此页"))
+        );
+      };
 
-      const btn = [
-        ...document.querySelectorAll(".default-btn.cancel-btn"),
-      ].find((b) => b.textContent.trim() === "留在此页");
-
-      if (btn) {
-        btn.click();
-        await this.delay(CONFIG.OPERATION_INTERVAL * 2);
+      // 最多轮询 ~8 秒等待弹窗渲染
+      let stayBtn = null;
+      for (let attempt = 0; attempt < 40; attempt++) {
+        stayBtn = findStayOnPageButton();
+        if (stayBtn) break;
+        if (location.pathname.includes("/chat")) break;
+        await this.delay(200);
       }
+
+      if (!stayBtn) {
+        if (location.pathname.includes("/chat")) {
+          this.log("沟通后跳到了聊天页，自动返回职位列表继续");
+          history.back();
+          await this.delay(CONFIG.OPERATION_INTERVAL * 3);
+        } else {
+          this.log("未发现留在此页弹窗，可能已直接沟通成功");
+        }
+        return false;
+      }
+
+      await this.simulateClick(stayBtn);
+      await this.delay(CONFIG.OPERATION_INTERVAL);
+
+      // 兜底：若按钮仍在，说明第一次点击没生效，再补一次原生 click
+      if (findStayOnPageButton()) {
+        stayBtn.click();
+        await this.delay(CONFIG.DELAYS.MEDIUM_SHORT);
+      }
+
+      // 最后保险：万一还是跳到了聊天页，退回列表
+      if (location.pathname.includes("/chat")) {
+        this.log("点留在此页后仍跳转，自动返回职位列表");
+        history.back();
+        await this.delay(CONFIG.OPERATION_INTERVAL * 3);
+      }
+      return true;
     },
 
     async handleChatPage() {
