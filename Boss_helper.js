@@ -4880,13 +4880,19 @@ if (typeof GM_xmlhttpRequest === "undefined") {
             !excludeHeadhunters || !altText.includes("猎头");
 
           // 自定义薪资范围：职位薪资区间与用户区间有交集即保留。
-          // 解析失败（面议/日薪等非常规格式）时保守保留，避免漏掉职位。
-          const salaryText = (
-            card.querySelector(".job-salary")?.textContent ||
-            card.querySelector(".salary")?.textContent ||
-            card.querySelector("[class*='salary']")?.textContent ||
-            ""
-          ).trim();
+          // 取值改为逐选择器扫描，取第一个含数字的文本（避免 || 短路取到无效节点）。
+          let salaryText = "";
+          for (const sel of [
+            ".job-salary",
+            ".salary",
+            "[class*='salary']",
+          ]) {
+            const txt = (card.querySelector(sel)?.textContent || "").trim();
+            if (txt && /\d/.test(txt)) {
+              salaryText = txt;
+              break;
+            }
+          }
           const salaryRange = this.parseSalaryRange(salaryText);
           let salaryMatch = true;
           if (state.salaryMin || state.salaryMax) {
@@ -4894,8 +4900,9 @@ if (typeof GM_xmlhttpRequest === "undefined") {
               salaryMatch =
                 (!state.salaryMin || salaryRange.max >= state.salaryMin) &&
                 (!state.salaryMax || salaryRange.min <= state.salaryMax);
-            } else if (salaryText) {
-              this.log(`薪资无法解析（${salaryText}），保守保留`);
+            } else if (salaryText && !/面议|不限|negotiable/i.test(salaryText)) {
+              // 「面议」等本来就没有数字，属预期情况，不刷警告日志
+              this.log(`薪资格式未识别（${salaryText}），保守保留`);
             }
           }
 
@@ -5301,7 +5308,11 @@ if (typeof GM_xmlhttpRequest === "undefined") {
       m = t.match(new RegExp(rangeRe + "元\\/月"));
       if (m) return build(m[1], m[2], 1 / 1000);
 
-      // 万/月
+      // 万/月：兼容 1-2万、1.5万-2万、1.5万~2万 两种写法
+      m = t.match(new RegExp("(\\d+(?:\\.\\d+)?)万[-~—至](\\d+(?:\\.\\d+)?)万"));
+      if (m) return build(m[1], m[2], 10);
+      m = t.match(new RegExp("(\\d+(?:\\.\\d+)?)万[-~—至](\\d+(?:\\.\\d+)?)"));
+      if (m) return build(m[1], m[2], 10);
       m = t.match(new RegExp(rangeRe + "万"));
       if (m) return build(m[1], m[2], 10);
 
