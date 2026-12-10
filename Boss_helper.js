@@ -160,6 +160,14 @@ if (typeof GM_xmlhttpRequest === "undefined") {
     }
   };
 
+  // 统一的关键词切分：中英文逗号、顿号、空白都可作分隔符，逐词 trim。
+  const parseKeywordList = (value) =>
+    String(value || "")
+      .toLowerCase()
+      .split(/[，,、\s]+/)
+      .map((keyword) => keyword.trim())
+      .filter(Boolean);
+
   // 安全地存储大文本到localStorage（自动截断）
   const setLargeItem = (key, value, maxLength = 500000) => {
     try {
@@ -4407,12 +4415,9 @@ if (typeof GM_xmlhttpRequest === "undefined") {
         await this.delay(CONFIG.OPERATION_INTERVAL * 2);
 
         const positionName = this.getPositionName();
-        const includeKeywords = settings.communicationIncludeKeywords
-          .toLowerCase()
-          .split(/[,]/)
-          .map((kw) => kw.trim())
-          .filter((kw) => kw.length > 0);
-
+        const includeKeywords = parseKeywordList(
+          settings.communicationIncludeKeywords
+        );
         const positionNameLower = positionName.toLowerCase();
         const isMatch = includeKeywords.some((keyword) =>
           positionNameLower.includes(keyword)
@@ -5042,12 +5047,9 @@ if (typeof GM_xmlhttpRequest === "undefined") {
         await this.delay(CONFIG.OPERATION_INTERVAL * 2);
 
         const positionName = this.getPositionName();
-        const includeKeywords = settings.communicationIncludeKeywords
-          .toLowerCase()
-          .split(/[，,]/)
-          .map((kw) => kw.trim())
-          .filter((kw) => kw.length > 0);
-
+        const includeKeywords = parseKeywordList(
+          settings.communicationIncludeKeywords
+        );
         const positionNameLower = positionName.toLowerCase();
         const isMatch = includeKeywords.some((keyword) =>
           positionNameLower.includes(keyword)
@@ -6511,14 +6513,6 @@ if (typeof GM_xmlhttpRequest === "undefined") {
       state.jobList = [];
       state.currentCityIndex = 0;
 
-      // 支持中英文逗号、顿号、空白分隔；每个词单独 trim，
-      // 避免「杭州, 滨江」存成「 滨江」导致城市切换匹配失败。
-      const parseKeywordList = (value) =>
-        String(value || "")
-          .toLowerCase()
-          .split(/[，,、\s]+/)
-          .map((keyword) => keyword.trim())
-          .filter(Boolean);
       state.includeKeywords = parseKeywordList(elements.includeInput.value);
       state.locationKeywords = parseKeywordList(elements.locationInput?.value);
 
