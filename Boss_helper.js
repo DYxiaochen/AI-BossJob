@@ -4880,20 +4880,46 @@ if (typeof GM_xmlhttpRequest === "undefined") {
             !excludeHeadhunters || !altText.includes("猎头");
 
           // 自定义薪资范围：职位薪资区间与用户区间有交集即保留。
-          // 取值改为逐选择器扫描，取第一个含数字的文本（避免 || 短路取到无效节点）。
+          // BOSS 卡片薪资是「13-20K·13薪」这种文本，但 class 经常变。
+          // 策略：先试专用选择器；都取不到就从卡片全文用正则抠出「X-YK」。
           let salaryText = "";
+          let salaryRange = null;
           for (const sel of [
             ".job-salary",
             ".salary",
             "[class*='salary']",
+            ".job-card-pay",
           ]) {
             const txt = (card.querySelector(sel)?.textContent || "").trim();
-            if (txt && /\d/.test(txt)) {
+            if (!txt) continue;
+            const parsed = this.parseSalaryRange(txt);
+            if (parsed) {
               salaryText = txt;
+              salaryRange = parsed;
               break;
             }
           }
-          const salaryRange = this.parseSalaryRange(salaryText);
+          if (!salaryRange) {
+            // 兜底：从卡片全文提取「13-20K」「13-20k·13薪」等
+            const full = (card.textContent || "").replace(/\s+/g, "");
+            const m =
+              full.match(
+                /(\d+(?:\.\d+)?)\s*[-~—至]\s*(\d+(?:\.\d+)?)\s*[kK千]/
+              ) ||
+              full.match(
+                /(\d+(?:\.\d+)?)万[-~—至](\d+(?:\.\d+)?)万?/
+              );
+            if (m) {
+              const factor = m[0].includes("万") ? 10 : 1;
+              salaryText = m[0];
+              salaryRange = {
+                min: Math.min(parseFloat(m[1]), parseFloat(m[2])) * factor,
+                max: Math.max(parseFloat(m[1]), parseFloat(m[2])) * factor,
+              };
+            } else if (!salaryText) {
+              salaryText = full.match(/\d[^\d]{0,4}[kK千]/)?.[0] || "";
+            }
+          }
           let salaryMatch = true;
           if (state.salaryMin || state.salaryMax) {
             if (salaryRange) {
@@ -4901,7 +4927,6 @@ if (typeof GM_xmlhttpRequest === "undefined") {
                 (!state.salaryMin || salaryRange.max >= state.salaryMin) &&
                 (!state.salaryMax || salaryRange.min <= state.salaryMax);
             } else if (salaryText && !/面议|不限|negotiable/i.test(salaryText)) {
-              // 「面议」等本来就没有数字，属预期情况，不刷警告日志
               this.log(`薪资格式未识别（${salaryText}），保守保留`);
             }
           }
