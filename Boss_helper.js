@@ -208,6 +208,9 @@ if (typeof GM_xmlhttpRequest === "undefined") {
 
     includeKeywords: [],
     locationKeywords: [],
+    // 自定义薪资范围（单位 K/月，0 表示不限）
+    salaryMin: getStoredJSON("salaryMin", 0),
+    salaryMax: getStoredJSON("salaryMax", 0),
 
     jobList: [],
 
@@ -284,6 +287,8 @@ if (typeof GM_xmlhttpRequest === "undefined") {
     log: null,
     includeInput: null,
     locationInput: null,
+    salaryMinInput: null,
+    salaryMaxInput: null,
     miniIcon: null,
   };
 
@@ -1634,6 +1639,29 @@ if (typeof GM_xmlhttpRequest === "undefined") {
 
       filterRow.append(includeFilterCol, locationFilterCol);
 
+      // 自定义薪资范围（BOSS 自带筛选只有固定档位，这里支持任意 K 区间）
+      const salaryRow = document.createElement("div");
+      salaryRow.style.cssText = `
+            display: flex;
+            gap: 10px;
+            margin-bottom: 12px;
+        `;
+      const salaryMinCol = this._createInputControl(
+        "最低薪资(K)：",
+        "salary-min-filter",
+        "如：13（0=不限）"
+      );
+      const salaryMaxCol = this._createInputControl(
+        "最高薪资(K)：",
+        "salary-max-filter",
+        "如：20（0=不限）"
+      );
+      elements.salaryMinInput = salaryMinCol.querySelector("input");
+      elements.salaryMaxInput = salaryMaxCol.querySelector("input");
+      if (state.salaryMin) elements.salaryMinInput.value = state.salaryMin;
+      if (state.salaryMax) elements.salaryMaxInput.value = state.salaryMax;
+      salaryRow.append(salaryMinCol, salaryMaxCol);
+
       elements.controlBtn = this._createTextButton(
         "启动海投",
         "var(--primary-color)",
@@ -1642,7 +1670,7 @@ if (typeof GM_xmlhttpRequest === "undefined") {
         }
       );
 
-      filterContainer.append(filterRow, elements.controlBtn);
+      filterContainer.append(filterRow, salaryRow, elements.controlBtn);
       return filterContainer;
     },
 
@@ -4805,7 +4833,29 @@ if (typeof GM_xmlhttpRequest === "undefined") {
           const excludeHeadhunterMatch =
             !excludeHeadhunters || !altText.includes("猎头");
 
-          return includeMatch && locationMatch && excludeHeadhunterMatch;
+          // 自定义薪资范围：职位薪资区间与用户区间有交集即保留。
+          // 解析失败（面议/日薪等非常规格式）时保守保留，避免漏掉职位。
+          const salaryText = (
+            card.querySelector(".job-salary")?.textContent ||
+            card.querySelector(".salary")?.textContent ||
+            card.querySelector("[class*='salary']")?.textContent ||
+            ""
+          ).trim();
+          const salaryRange = this.parseSalaryRange(salaryText);
+          let salaryMatch = true;
+          if (state.salaryMin || state.salaryMax) {
+            if (salaryRange) {
+              salaryMatch =
+                (!state.salaryMin || salaryRange.max >= state.salaryMin) &&
+                (!state.salaryMax || salaryRange.min <= state.salaryMax);
+            } else if (salaryText) {
+              this.log(`薪资无法解析（${salaryText}），保守保留`);
+            }
+          }
+
+          return (
+            includeMatch && locationMatch && excludeHeadhunterMatch && salaryMatch
+          );
         });
 
         if (!state.jobList.length) {
@@ -5181,6 +5231,46 @@ if (typeof GM_xmlhttpRequest === "undefined") {
         .replace(/\s+/g, " ")
         .replace(/[\u200B-\u200D\uFEFF]/g, "");
       return clean;
+    },
+
+    /**
+     * 把 BOSS 职位卡片上的薪资文案解析成 {min, max}（单位：K/月）。
+     * 支持：13-20K / 13K / 13-20千 / 1.3-2万 / 200-300元/天 / 面议。
+     */
+    parseSalaryRange(text) {
+      if (!text) return null;
+      const t = String(text).replace(/\s+/g, "").replace(/薪/g, "");
+      if (/面议|不限|negotiable/i.test(t)) return null;
+
+      const build = (a, b, factor = 1) => {
+        const lo = parseFloat(a) * factor;
+        const hi = b != null && b !== "" ? parseFloat(b) * factor : lo;
+        if (!Number.isFinite(lo) || !Number.isFinite(hi)) return null;
+        return { min: Math.min(lo, hi), max: Math.max(lo, hi) };
+      };
+      const rangeRe = "(\\d+(?:\\.\\d+)?)(?:[-~—至](\\d+(?:\\.\\d+)?))?";
+
+      // 日薪折算成月薪（按 21.75 个工作日）
+      let m = t.match(new RegExp(rangeRe + "元\\/天"));
+      if (m) return build(m[1], m[2], 21.75 / 1000);
+
+      // 元/月
+      m = t.match(new RegExp(rangeRe + "元\\/月"));
+      if (m) return build(m[1], m[2], 1 / 1000);
+
+      // 万/月
+      m = t.match(new RegExp(rangeRe + "万"));
+      if (m) return build(m[1], m[2], 10);
+
+      // K / 千（BOSS 最常见格式，可能带 ·13薪 后缀）
+      m = t.match(new RegExp(rangeRe + "[kK千]"));
+      if (m) return build(m[1], m[2]);
+
+      // 兜底：纯数字区间
+      m = t.match(new RegExp("^" + rangeRe + "$"));
+      if (m && m[2]) return build(m[1], m[2]);
+
+      return null;
     },
 
     getLatestChatLi() {
@@ -6415,6 +6505,20 @@ if (typeof GM_xmlhttpRequest === "undefined") {
         .split(/[，,]/)
         .filter((keyword) => keyword.trim() !== "");
 
+      // 自定义薪资范围（K/月）；空或非法值按 0（不限）处理
+      const parseSalaryInput = (value) => {
+        const n = parseFloat(String(value || "").trim());
+        return Number.isFinite(n) && n >= 0 ? n : 0;
+      };
+      state.salaryMin = parseSalaryInput(elements.salaryMinInput?.value);
+      state.salaryMax = parseSalaryInput(elements.salaryMaxInput?.value);
+      if (state.salaryMin && state.salaryMax && state.salaryMin > state.salaryMax) {
+        // 用户填反了就自动交换，避免筛不出任何职位
+        [state.salaryMin, state.salaryMax] = [state.salaryMax, state.salaryMin];
+      }
+      localStorage.setItem("salaryMin", String(state.salaryMin));
+      localStorage.setItem("salaryMax", String(state.salaryMax));
+
       elements.controlBtn.textContent = "停止海投";
       elements.controlBtn.style.background = "#4285f4";
 
@@ -6427,7 +6531,11 @@ if (typeof GM_xmlhttpRequest === "undefined") {
       Core.log(`开始自动海投，时间：${startTime.toLocaleTimeString()}`);
       Core.log(
         `筛选条件：职位名包含【${state.includeKeywords.join("、") || "无"
-        }】，工作地包含【${state.locationKeywords.join("、") || "无"}】`
+        }】，工作地包含【${state.locationKeywords.join("、") || "无"}】，薪资【${
+          state.salaryMin || state.salaryMax
+            ? `${state.salaryMin || 0}~${state.salaryMax || "不限"}K`
+            : "不限"
+        }】`
       );
 
       // 如果有多个城市，先切换到第一个城市
