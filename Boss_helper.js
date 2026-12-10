@@ -2138,6 +2138,8 @@ if (typeof GM_xmlhttpRequest === "undefined") {
     communicationMode: localStorage.getItem("communicationMode") || "new-only",
     communicationIncludeKeywords:
       localStorage.getItem("communicationIncludeKeywords") || "",
+    // 多城市轮询：默认关闭。关闭时「工作地包含」只按卡片文本筛选，不触发城市切换/搜索。
+    enableCityRotation: getStoredJSON("enableCityRotation", false),
 
     recruiterActivityStatus: getStoredJSON("recruiterActivityStatus", ["不限"]),
 
@@ -2158,6 +2160,10 @@ if (typeof GM_xmlhttpRequest === "undefined") {
     localStorage.setItem(
       "communicationIncludeKeywords",
       settings.communicationIncludeKeywords || ""
+    );
+    localStorage.setItem(
+      "enableCityRotation",
+      settings.enableCityRotation.toString()
     );
 
     localStorage.setItem(
@@ -2873,6 +2879,28 @@ if (typeof GM_xmlhttpRequest === "undefined") {
 
     excludeHeadhuntersDescriptionContainer.append(excludeHeadhuntersToggle);
 
+    const cityRotationSettingResult = createSettingItem(
+      "多城市自动轮询",
+      "开启后「工作地包含」的多个词会被当作城市依次切换；关闭时仅按卡片文本筛选，不触发城市切换或搜索",
+      () => document.getElementById("toggle-city-rotation")
+    );
+
+    const cityRotationSetting = cityRotationSettingResult.settingItem;
+    const cityRotationDescriptionContainer =
+      cityRotationSettingResult.descriptionContainer;
+
+    const cityRotationToggle = createToggleSwitch(
+      "city-rotation",
+      settings.enableCityRotation,
+      (checked) => {
+        settings.enableCityRotation = checked;
+        saveSettings();
+      },
+      true
+    );
+
+    cityRotationDescriptionContainer.append(cityRotationToggle);
+
     const imageResumeSettingResult = createSettingItem(
       "发送图片简历",
       "首次沟通发送图片简历（需先选择JPG格式图片）",
@@ -3361,6 +3389,7 @@ if (typeof GM_xmlhttpRequest === "undefined") {
       autoReplySetting,
       autoSendResumeSetting,
       excludeHeadhuntersSetting,
+      cityRotationSetting,
       imageResumeSetting,
       recruiterStatusSetting
     );
@@ -3553,6 +3582,13 @@ if (typeof GM_xmlhttpRequest === "undefined") {
     );
     if (excludeHeadhuntersInput) {
       excludeHeadhuntersInput.checked = settings.excludeHeadhunters;
+    }
+
+    const cityRotationInput =
+      document.getElementById("toggle-city-rotation") ||
+      document.querySelector("#toggle-city-rotation input");
+    if (cityRotationInput) {
+      cityRotationInput.checked = settings.enableCityRotation;
     }
 
     const autoSendImageResumeInput = document.querySelector(
@@ -6049,8 +6085,10 @@ if (typeof GM_xmlhttpRequest === "undefined") {
     },
 
     async resetCycle() {
-      // 检查是否配置了多个城市
-      const cities = state.locationKeywords.filter(kw => kw.trim() !== '');
+      // 检查是否配置了多个城市（仅在显式开启多城市轮询时才切换）
+      const cities = settings.enableCityRotation
+        ? state.locationKeywords.filter((kw) => kw.trim() !== "")
+        : [];
       
       if (cities.length > 1 && state.currentCityIndex < cities.length - 1) {
         // 切换到下一个城市
@@ -6549,18 +6587,24 @@ if (typeof GM_xmlhttpRequest === "undefined") {
         }】`
       );
 
-      // 如果有多个城市，先切换到第一个城市
-      const cities = state.locationKeywords.filter(kw => kw.trim() !== '');
-      if (cities.length > 0) {
-        const firstCity = cities[0];
-        Core.log(`准备切换到第一个城市: ${firstCity}`);
-        const switched = await Core.switchCity(firstCity);
-        if (switched) {
-          Core.log(`已切换到 ${firstCity}，等待页面加载...`);
-          await Core.delay(3000);
-        } else {
-          Core.log(`切换城市失败，使用当前页面`);
+      // 多城市轮询：仅在显式开启时才切换城市。
+      // 默认关闭时「工作地包含」只按卡片文本筛选，绝不触发城市切换/搜索，
+      // 以免覆盖你在 BOSS 上手动设好的筛选条件。
+      if (settings.enableCityRotation) {
+        const cities = state.locationKeywords.filter((kw) => kw.trim() !== "");
+        if (cities.length > 0) {
+          const firstCity = cities[0];
+          Core.log(`[多城市轮询] 准备切换到第一个城市: ${firstCity}`);
+          const switched = await Core.switchCity(firstCity);
+          if (switched) {
+            Core.log(`[多城市轮询] 已切换到 ${firstCity}，等待页面加载...`);
+            await Core.delay(3000);
+          } else {
+            Core.log(`[多城市轮询] 切换失败，使用当前页面继续筛选`);
+          }
         }
+      } else {
+        Core.log("工作地仅按卡片文本筛选（多城市轮询未开启）");
       }
 
       Core.startProcessing();
