@@ -6511,16 +6511,16 @@ if (typeof GM_xmlhttpRequest === "undefined") {
       state.jobList = [];
       state.currentCityIndex = 0;
 
-      state.includeKeywords = elements.includeInput.value
-        .trim()
-        .toLowerCase()
-        .split(/[，,]/)
-        .filter((keyword) => keyword.trim() !== "");
-      state.locationKeywords = (elements.locationInput?.value || "")
-        .trim()
-        .toLowerCase()
-        .split(/[，,]/)
-        .filter((keyword) => keyword.trim() !== "");
+      // 支持中英文逗号、顿号、空白分隔；每个词单独 trim，
+      // 避免「杭州, 滨江」存成「 滨江」导致城市切换匹配失败。
+      const parseKeywordList = (value) =>
+        String(value || "")
+          .toLowerCase()
+          .split(/[，,、\s]+/)
+          .map((keyword) => keyword.trim())
+          .filter(Boolean);
+      state.includeKeywords = parseKeywordList(elements.includeInput.value);
+      state.locationKeywords = parseKeywordList(elements.locationInput?.value);
 
       // 自定义薪资范围（K/月）；空或非法值按 0（不限）处理
       const parseSalaryInput = (value) => {
