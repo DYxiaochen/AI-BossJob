@@ -220,6 +220,9 @@ if (typeof GM_xmlhttpRequest === "undefined") {
     salaryMin: getStoredJSON("salaryMin", 0),
     salaryMax: getStoredJSON("salaryMax", 0),
 
+    // 日志持久化：最多保留最近 2000 条，避免 localStorage 溢出
+    logHistory: getStoredJSON("bossLogHistory", []),
+
     jobList: [],
 
     ui: {
@@ -1786,6 +1789,17 @@ if (typeof GM_xmlhttpRequest === "undefined") {
             </style>
         `;
 
+      // 回填持久化的历史日志（最近 200 条，避免面板太重）
+      if (Array.isArray(state.logHistory) && state.logHistory.length) {
+        state.logHistory.slice(-200).forEach((entry) => {
+          const item = document.createElement("div");
+          item.className = "log-item";
+          item.style.padding = "0px 8px";
+          item.textContent = entry;
+          log.appendChild(item);
+        });
+      }
+
       return log;
     },
 
@@ -1813,8 +1827,45 @@ if (typeof GM_xmlhttpRequest === "undefined") {
             margin-bottom: 15px;
         `;
 
+      const logActions = document.createElement("div");
+      logActions.style.cssText = `
+            display: flex;
+            gap: 8px;
+            margin-bottom: 12px;
+        `;
+
+      const exportBtn = document.createElement("button");
+      exportBtn.textContent = "导出日志";
+      exportBtn.style.cssText = `
+            flex: 1;
+            padding: 7px 10px;
+            background: var(--primary-color);
+            color: white;
+            border: none;
+            border-radius: 6px;
+            cursor: pointer;
+            font-size: 12px;
+        `;
+      exportBtn.addEventListener("click", () => exportLogFile());
+
+      const clearBtn = document.createElement("button");
+      clearBtn.textContent = "清空日志";
+      clearBtn.style.cssText = `
+            padding: 7px 10px;
+            background: #f3f4f6;
+            color: #6b7280;
+            border: 1px solid #d1d5db;
+            border-radius: 6px;
+            cursor: pointer;
+            font-size: 12px;
+        `;
+      clearBtn.addEventListener("click", () => clearLogs());
+
+      logActions.append(exportBtn, clearBtn);
+
       footer.append(
         statsContainer,
+        logActions,
         document.createTextNode("© 2026 小臣版AI-boss海投助手 · Based on Yangshengzhou's open source project · AGPL-3.0-or-later")
       );
       return footer;
@@ -4363,6 +4414,49 @@ if (typeof GM_xmlhttpRequest === "undefined") {
     }, 2000);
   }
 
+  // 导出日志为 txt 文件（Blob + a.download，无需服务器）
+  function exportLogFile() {
+    try {
+      const lines = Array.isArray(state.logHistory) ? state.logHistory : [];
+      const header = [
+        "AI-Boss 海投助手 运行日志",
+        `导出时间: ${new Date().toLocaleString()}`,
+        `日志条数: ${lines.length}`,
+        "========================================",
+        "",
+      ];
+      const blob = new Blob([header.concat(lines).join("\n")], {
+        type: "text/plain;charset=utf-8",
+      });
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement("a");
+      const d = new Date();
+      const stamp = `${d.getFullYear()}${String(d.getMonth() + 1).padStart(2, "0")}${String(d.getDate()).padStart(2, "0")}_${String(d.getHours()).padStart(2, "0")}${String(d.getMinutes()).padStart(2, "0")}${String(d.getSeconds()).padStart(2, "0")}`;
+      a.href = url;
+      a.download = `boss-helper-log-${stamp}.txt`;
+      document.body.appendChild(a);
+      a.click();
+      document.body.removeChild(a);
+      setTimeout(() => URL.revokeObjectURL(url), 1000);
+      console.log(`[AI-Boss] 已导出 ${lines.length} 条日志`);
+    } catch (e) {
+      console.error("[AI-Boss] 导出日志失败:", e);
+      alert("导出日志失败，请查看控制台");
+    }
+  }
+
+  function clearLogs() {
+    state.logHistory = [];
+    try {
+      localStorage.removeItem("bossLogHistory");
+    } catch (e) {
+      /* ignore */
+    }
+    const logPanel = document.querySelector("#pro-log");
+    if (logPanel) logPanel.innerHTML = "";
+    console.log("[AI-Boss] 日志已清空");
+  }
+
   const Core = {
     CONFIG,
 
@@ -6270,7 +6364,27 @@ if (typeof GM_xmlhttpRequest === "undefined") {
     },
 
     log(message) {
-      const logEntry = `[${new Date().toLocaleTimeString()}] ${message}`;
+      const now = new Date();
+      const logEntry = `[${now.toLocaleTimeString()}] ${message}`;
+
+      // 写入持久化日志（本地数组 + localStorage），跨刷新保留、可导出
+      try {
+        if (!Array.isArray(state.logHistory)) state.logHistory = [];
+        state.logHistory.push(logEntry);
+        if (state.logHistory.length > 2000) {
+          state.logHistory = state.logHistory.slice(-2000);
+        }
+        localStorage.setItem("bossLogHistory", JSON.stringify(state.logHistory));
+      } catch (e) {
+        // 存储写满时降级：只留一半再试一次
+        try {
+          state.logHistory = state.logHistory.slice(-500);
+          localStorage.setItem("bossLogHistory", JSON.stringify(state.logHistory));
+        } catch (e2) {
+          /* 忽略，日志持久化失败不影响主流程 */
+        }
+      }
+
       const logPanel = document.querySelector("#pro-log");
       if (logPanel) {
         if (state.comments.isCommentMode) {
