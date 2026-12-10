@@ -4916,8 +4916,21 @@ if (typeof GM_xmlhttpRequest === "undefined") {
                 min: Math.min(parseFloat(m[1]), parseFloat(m[2])) * factor,
                 max: Math.max(parseFloat(m[1]), parseFloat(m[2])) * factor,
               };
-            } else if (!salaryText) {
-              salaryText = full.match(/\d[^\d]{0,4}[kK千]/)?.[0] || "";
+            } else {
+              // 单值薪资：4k / 8千 / 1万（BOSS 上部分卡片只显示单个数字）
+              const single =
+                full.match(/(\d+(?:\.\d+)?)\s*[kK千]/) ||
+                full.match(/(\d+(?:\.\d+)?)万/);
+              if (single) {
+                const factor = single[0].includes("万") ? 10 : 1;
+                salaryText = single[0];
+                salaryRange = {
+                  min: parseFloat(single[1]) * factor,
+                  max: parseFloat(single[1]) * factor,
+                };
+              } else if (!salaryText) {
+                salaryText = "";
+              }
             }
           }
           let salaryMatch = true;
