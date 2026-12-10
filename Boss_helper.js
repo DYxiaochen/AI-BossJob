@@ -4809,12 +4809,17 @@ if (typeof GM_xmlhttpRequest === "undefined") {
           const title =
             card.querySelector(".job-name")?.textContent?.toLowerCase() || "";
 
-          const addressText = (
-            card.querySelector(".job-address-desc")?.textContent ||
-            card.querySelector(".company-location")?.textContent ||
-            card.querySelector(".job-area")?.textContent ||
-            ""
-          )
+          // 修复：原代码用 || 短路，只取第一个命中的地址元素；
+          // BOSS 常把城市/区域拆到不同节点，导致填「杭州」匹配不到。
+          const addressText = [
+            card.querySelector(".job-address-desc")?.textContent,
+            card.querySelector(".company-location")?.textContent,
+            card.querySelector(".job-area")?.textContent,
+            card.querySelector("[class*='area']")?.textContent,
+            card.querySelector("[class*='location']")?.textContent,
+          ]
+            .filter(Boolean)
+            .join(" ")
             .toLowerCase()
             .trim();
           const headhuntingElement = card.querySelector(".job-tag-icon");
@@ -6059,13 +6064,20 @@ if (typeof GM_xmlhttpRequest === "undefined") {
           state.currentIndex = 0;
           state.jobList = [];
           this.log(`已切换到 ${nextCity}，继续投递...`);
-          
+
           // 修复：原代码用 toggleProcess() 关→开，外层 while 循环可能仍在 await，
           // 造成两个并发循环重复投递。改为令牌换代：旧循环自然退出后再启动新循环。
           await this.delay(3000);
           state.processingToken++;
           await this.delay(1000);
           if (state.isRunning) Core.startProcessing();
+          return;
+        } else {
+          // 切换失败：不要直接判定"全部完成"而停止脚本。
+          // 清空列表让主循环重新扫描当前页（有 processedHRs 去重，不会重复投递）。
+          this.log(`切换到 ${nextCity} 失败，继续在当前页面筛选投递`);
+          state.currentIndex = 0;
+          state.jobList = [];
           return;
         }
       }
@@ -6081,13 +6093,17 @@ if (typeof GM_xmlhttpRequest === "undefined") {
     async switchCity(cityName) {
       try {
         // 1. 点击城市选择器
-        const citySelector = document.querySelector('.city-label') || 
-                            document.querySelector('[class*="city"]') ||
-                            document.querySelector('.filter-city');
-        
+        // 修复：去掉宽泛的 [class*="city"]，避免误点到脚本面板里的元素。
+        const citySelector =
+          document.querySelector(".city-label") ||
+          document.querySelector(".filter-city") ||
+          document.querySelector("[class*='city-selector']");
+
         if (!citySelector) {
-          this.log("未找到城市选择器，尝试直接修改搜索框");
-          return await this.switchCityBySearch(cityName);
+          // 不再 fallback 到改写搜索框（那会覆盖你在 BOSS 上设好的筛选条件）。
+          // 保持当前页面，由卡片文本筛选来兜底地点需求。
+          this.log(`未找到城市选择器，保持当前页面（地点按职位卡片文本筛选）`);
+          return false;
         }
         
         citySelector.click();
@@ -6115,8 +6131,9 @@ if (typeof GM_xmlhttpRequest === "undefined") {
           }
         }
         
-        // 如果没找到，尝试直接搜索
-        return await this.switchCityBySearch(cityName);
+        // 如果没找到城市项，不再改写搜索框（会覆盖用户筛选条件）
+        this.log(`城市列表中没有「${cityName}」，保持当前页面`);
+        return false;
         
       } catch (error) {
         this.log(`切换城市失败: ${error.message}`);
